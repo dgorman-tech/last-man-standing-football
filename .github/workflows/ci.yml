@@ -1,0 +1,53 @@
+name: ci
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # A throwaway database inside the job. Nothing here is a real key.
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/lms
+  TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - name: Build with a fictional Clerk host
+        run: |
+          export NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="pk_live_$(printf '%s' 'clerk.lms.test$' | base64)"
+          export CLERK_SECRET_KEY="sk_live_$(openssl rand -hex 24)"
+          npm run build
+
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: lms }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run test:integration
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e

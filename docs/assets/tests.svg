@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="202" height="24" viewBox="0 0 202 24">
+<title>tests · Vitest + Playwright</title>
+<rect width="202" height="24" fill="#A9D8EE" rx="5"/>
+<path fill="#14213A" d="M5 0H53V24H5Q0 24 0 19V5Q0 0 5 0Z"/>
+<g font-family="Verdana, sans-serif" text-anchor="middle" font-size="12">
+<text x="26.5" y="16" fill="white">tests</text><text x="127.5" y="16" fill="#14213A">Vitest + Playwright</text>
+</g></svg>

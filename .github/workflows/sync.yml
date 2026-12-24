@@ -1,0 +1,28 @@
+name: sync
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  sync:
+    # Copies of this repo that don't run a site have nothing to refresh.
+    if: vars.APP_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger sync endpoint
+        run: |
+          # Only a 200 counts. A redirect is not a curl failure, and following
+          # one would drop the auth header, so APP_URL must be the final host.
+          code=$(curl --proto "=https" -s -o body.txt -w '%{http_code}' --max-time 90 \
+            -X POST "$APP_URL/api/cron/sync" \
+            -H "Authorization: Bearer $CRON_SECRET")
+          if [ "$code" != "200" ]; then
+            echo "::error::Sync returned HTTP $code"
+            exit 1
+          fi
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}

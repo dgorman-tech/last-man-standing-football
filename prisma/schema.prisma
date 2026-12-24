@@ -1,0 +1,415 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum FixtureStatus {
+  SCHEDULED
+  TIMED
+  IN_PLAY
+  PAUSED
+  FINISHED
+  POSTPONED
+  SUSPENDED
+  CANCELLED
+}
+
+enum CompetitionStatus {
+  OPEN
+  ACTIVE
+  COMPLETE
+}
+
+enum EntrantStatus {
+  ALIVE
+  ELIMINATED
+  WINNER
+}
+
+enum EliminationReason {
+  LOST
+  NO_PICK
+}
+
+enum RoundStatus {
+  OPEN
+  LOCKED
+  RESOLVED
+}
+
+enum PickResult {
+  PENDING
+  WIN
+  LOSS
+  DRAW
+  VOID
+}
+
+enum NotificationType {
+  ROUND_REMINDER
+  PICK_RECEIPT
+}
+
+enum CardType {
+  DOUBLE_CHANCE
+  ABSTAIN
+  WILDCARD
+  PEEK
+}
+
+enum Occasion {
+  PUB
+  OFFICE
+  FRIENDS
+  GOOD_CAUSE
+}
+
+// ── Global football data — written only by the feed sync ──────────
+
+model Team {
+  id           String    @id @default(cuid())
+  feedTeamRef  Int       @unique
+  name         String
+  shortName    String
+  crestUrl     String?
+  homeFixtures Fixture[] @relation("HomeTeam")
+  awayFixtures Fixture[] @relation("AwayTeam")
+  picks        Pick[]
+}
+
+model Gameweek {
+  id       String    @id @default(cuid())
+  season   String
+  number   Int
+  fixtures Fixture[]
+  rounds   Round[]
+
+  @@unique([season, number])
+}
+
+model Fixture {
+  id               String        @id @default(cuid())
+  gameweekId       String
+  gameweek         Gameweek      @relation(fields: [gameweekId], references: [id])
+  homeTeamId       String
+  homeTeam         Team          @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeamId       String
+  awayTeam         Team          @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  kickoffUtc       DateTime
+  status           FixtureStatus @default(SCHEDULED)
+  homeScore        Int?
+  awayScore        Int?
+  feedMatchRef     Int           @unique
+  resultOverridden Boolean       @default(false)
+  picks            Pick[]
+
+  @@index([gameweekId])
+}
+
+/// One row (id = "feed") recording when a feed sync last started.
+model SyncState {
+  id        String   @id
+  startedAt DateTime
+}
+
+// ── Identity (Clerk manages auth/sessions; this is our own profile row) ────
+
+/// A row with no email and no clerkId is a guest, or someone the organiser
+/// added by hand. Guests belong to exactly one competition. A check constraint
+/// (migration only) requires an email whenever clerkId is set.
+model User {
+  emailVerified DateTime? @ignore
+  legacyAccounts Account[] @ignore
+  legacySessions Session[] @ignore
+  id                String             @id @default(cuid())
+  clerkId           String?            @unique
+  name              String?
+  email             String?            @unique
+  image             String?
+  deletedAt         DateTime?
+  organized         Competition[]      @relation("Organizer")
+  entrants          Entrant[]
+  pushSubscriptions PushSubscription[]
+}
+
+// ── Per-competition gameplay ────────────────────────────────────────
+
+model Competition {
+  id                         String            @id @default(cuid())
+  name                       String
+  season                     String
+  organizerId                String
+  organizer                  User              @relation("Organizer", fields: [organizerId], references: [id])
+  inviteCode                 String            @unique
+  startGameweekNumber        Int
+  status                     CompetitionStatus @default(OPEN)
+  joiningClosedAt            DateTime?
+  /// Organizer-authored free text only (e.g. a payment link/instructions).
+  /// Never store a monetary amount here or anywhere else in this schema —
+  /// the platform must never process or track payment amounts (no-gambling rule).
+  settlementNote             String?
+  /// Once fewer than this many entrants are ALIVE, no power card can be
+  /// played (submitPick enforces it). Null = no such cutoff.
+  cardsDisabledBelowEntrants Int?
+  allowTeamReuse             Boolean           @default(false)
+  occasion                   Occasion?
+  /// What the league is for, in the organiser's words. Never an amount.
+  cause                      String?
+  rulesChangedAt             DateTime?
+  createdAt                  DateTime          @default(now())
+  entrants                   Entrant[]
+  rounds                     Round[]
+  picks                      Pick[]
+  cards                      CompetitionCard[]
+  cardPlays                  CardPlay[]
+
+  @@unique([id, allowTeamReuse])
+}
+
+model Entrant {
+  id                  String             @id @default(cuid())
+  competitionId       String
+  competition         Competition        @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  userId              String
+  user                User               @relation(fields: [userId], references: [id])
+  status              EntrantStatus      @default(ALIVE)
+  displayName         String?
+  eliminatedInRoundId String?
+  eliminatedInRound   Round?             @relation("EliminatedInRound", fields: [eliminatedInRoundId], references: [id])
+  eliminationReason   EliminationReason?
+  reinstatedCount     Int                @default(0)
+  hasPaid             Boolean            @default(false)
+  joinedAt            DateTime           @default(now())
+  /// Normalised name, set only for guests and hand-added players.
+  guestNameKey        String?
+  addedByOrganizer    Boolean            @default(false)
+  picks               Pick[]
+  notifications       NotificationLog[]
+  cardPlays           CardPlay[]
+  guestCredential     GuestCredential?
+  guestSessions       GuestSession[]
+  guestReturnLinks    GuestReturnLink[]
+
+  @@unique([competitionId, userId])
+  @@unique([competitionId, guestNameKey])
+  @@index([competitionId, status])
+  @@index([userId])
+}
+
+/// Kept apart from Entrant so a PIN hash is never loaded with a player list.
+model GuestCredential {
+  entrantId String    @id
+  entrant   Entrant   @relation(fields: [entrantId], references: [id], onDelete: Cascade)
+  pinHash   String
+  pinSetAt  DateTime  @default(now())
+  /// Set when the organiser sends a return link; shown to the player.
+  resetAt   DateTime?
+}
+
+/// Only a SHA-256 of each token is stored, here and on return links.
+model GuestSession {
+  id        String   @id @default(cuid())
+  entrantId String
+  entrant   Entrant  @relation(fields: [entrantId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([entrantId])
+}
+
+model GuestReturnLink {
+  id        String    @id @default(cuid())
+  entrantId String
+  entrant   Entrant   @relation(fields: [entrantId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([entrantId])
+}
+
+/// Counts attempts per name or per (hashed) network address.
+model AuthThrottle {
+  key          String    @id
+  attempts     Int       @default(0)
+  blockedUntil DateTime?
+  updatedAt    DateTime  @default(now())
+
+  @@index([updatedAt])
+}
+
+model Round {
+  id                 String            @id @default(cuid())
+  competitionId      String
+  competition        Competition       @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  gameweekId         String
+  gameweek           Gameweek          @relation(fields: [gameweekId], references: [id])
+  roundNumber        Int
+  picksLockAt        DateTime
+  status             RoundStatus       @default(OPEN)
+  resolvedAt         DateTime?
+  picks              Pick[]
+  eliminatedEntrants Entrant[]         @relation("EliminatedInRound")
+  notifications      NotificationLog[]
+  cardPlays          CardPlay[]
+
+  @@unique([competitionId, roundNumber])
+  @@unique([competitionId, gameweekId])
+  @@index([status, picksLockAt])
+}
+
+/// "One use per team" is a partial unique index that lives only in migrations:
+/// (entrantId, teamCycle, teamId) where not void, not wildcard, reuse off.
+model Pick {
+  id             String      @id @default(cuid())
+  competitionId  String
+  /// Copy of the league's setting, held in step by the composite foreign key,
+  /// so the index above can read it.
+  allowTeamReuse Boolean     @default(false)
+  competition    Competition @relation(fields: [competitionId, allowTeamReuse], references: [id, allowTeamReuse], onDelete: Cascade, onUpdate: Cascade)
+  /// Goes up by one when a player has used every team and starts again.
+  teamCycle      Int         @default(0)
+  entrantId      String
+  entrant        Entrant     @relation(fields: [entrantId], references: [id], onDelete: Cascade)
+  roundId        String
+  round          Round       @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  teamId         String
+  team           Team        @relation(fields: [teamId], references: [id])
+  fixtureId      String
+  fixture        Fixture     @relation(fields: [fixtureId], references: [id])
+  result         PickResult  @default(PENDING)
+  isWildcard     Boolean     @default(false)
+  submittedAt    DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@unique([entrantId, roundId, teamId])
+  @@index([roundId])
+  @@index([competitionId])
+}
+
+model NotificationLog {
+  id        String           @id @default(cuid())
+  type      NotificationType
+  entrantId String
+  entrant   Entrant          @relation(fields: [entrantId], references: [id], onDelete: Cascade)
+  roundId   String
+  round     Round            @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  sentAt    DateTime         @default(now())
+
+  @@unique([type, entrantId, roundId])
+  @@index([roundId])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  @@unique([endpoint, userId])
+  @@index([userId])
+}
+
+model CompetitionCard {
+  id            String      @id @default(cuid())
+  competitionId String
+  competition   Competition @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  cardType      CardType
+  walletCount   Int         @default(1)
+
+  @@unique([competitionId, cardType])
+}
+
+model CardPlay {
+  id            String      @id @default(cuid())
+  competitionId String
+  competition   Competition @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  entrantId     String
+  entrant       Entrant     @relation(fields: [entrantId], references: [id], onDelete: Cascade)
+  roundId       String
+  round         Round       @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  cardType      CardType
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([entrantId, roundId])
+  @@index([competitionId])
+  @@index([roundId])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  target    String?
+  before    Json?
+  after     Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Event {
+  id            String   @id @default(cuid())
+  type          String
+  userId        String?
+  competitionId String?
+  createdAt     DateTime @default(now())
+  meta          Json?
+
+  @@index([type, createdAt])
+}
+
+// Retained only until the identity service confirms erasure.
+model PendingDeletion {
+  clerkId String @id
+  retryAt DateTime @default(now())
+  @@index([retryAt])
+}
+
+// Preserved for migrations from the pre-Clerk schema. The game never uses
+// these records to authenticate a player. Keep them out of Prisma Client.
+model Account {
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type String
+  provider String
+  providerAccountId String
+  refresh_token String?
+  access_token String?
+  expires_at Int?
+  token_type String?
+  scope String?
+  id_token String?
+  session_state String?
+
+  @@id([provider, providerAccountId])
+  @@ignore
+}
+
+model Session {
+  sessionToken String @id
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expires DateTime
+
+  @@ignore
+}
+
+model VerificationToken {
+  identifier String
+  token String
+  expires DateTime
+
+  @@id([identifier, token])
+  @@ignore
+}

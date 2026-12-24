@@ -1,0 +1,16 @@
+name: Suggest a change
+description: Help a player or organiser do something more easily.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who needs this and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you change?
+      description: Walk us through a week with the change in place.
+    validations:
+      required: true

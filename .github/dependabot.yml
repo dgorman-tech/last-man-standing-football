@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 4
+    groups:
+      test-tools:
+        patterns: ["vitest", "@vitest/*", "@playwright/*"]
+      prisma:
+        patterns: ["prisma", "@prisma/*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly

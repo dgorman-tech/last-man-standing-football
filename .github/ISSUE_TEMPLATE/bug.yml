@@ -1,0 +1,23 @@
+name: Something went wrong
+description: Tell us what happened on the pitch or behind the scenes.
+body:
+  - type: markdown
+    attributes:
+      value: "Keep names, codes, QR images and logs private. For security problems use Security → Report a vulnerability."
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we repeat it?
+      description: Include your role, the league rules and the steps using made-up data.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, browser and app version
